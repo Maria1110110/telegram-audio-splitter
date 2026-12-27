@@ -37,17 +37,29 @@
                       border:1px solid var(--link)}
   .prow button.done{background:#2e9e5b;color:#fff}
   .note{color:var(--hint);font-size:14px;margin-top:18px}
+  .warn{background:#fff3cd;color:#664d03;border-radius:14px;padding:12px 16px;
+        margin-bottom:16px}
+  .warn .big-btn{margin-top:10px;background:#664d03;color:#fff}
 </style>
 </head>
 <body>
 <h1>✂️ تکه‌تکه‌کنندهٔ فایل صوتی</h1>
 <p class="sub">فایل صوتی بزرگ را همین‌جا روی گوشی‌ات تکه‌تکه می‌کنم؛ فایل جایی فرستاده نمی‌شود.</p>
 
+<div class="warn" id="noshare" hidden>
+  ⚠️ داخل تلگرام این گوشی، دکمهٔ «بفرست به غلام» کار نمی‌کند؛ تلگرام اجازهٔ
+  باز کردن منوی اشتراک‌گذاری را به صفحه نمی‌دهد. راه درست این است: اول این
+  دکمه را بزن تا صفحه در مرورگر گوشی‌ات باز شود، آنجا فایل را انتخاب و
+  تکه‌تکه کن، بعد برای هر تکه «بفرست به غلام» را بزن و از منو تلگرام و چت
+  غلام را انتخاب کن.
+  <button class="big-btn" id="openbrowser">🌐 باز کردن در مرورگر گوشی</button>
+</div>
+
 <div class="steps">
   <ol>
     <li>دکمهٔ آبی پایین را بزن. در آیفون از «Files» (فایل‌ها) فایل صوتی بزرگ را انتخاب کن؛ اگر فایل در برنامهٔ دیگری است، اول آن را در Files ذخیره کن.</li>
     <li>کمی صبر کن تا تکه‌ها آماده شوند.</li>
-    <li>برای هر تکه، دکمهٔ «بفرست به غلام» را بزن و چت غلام را انتخاب کن.</li>
+    <li id="step3">برای هر تکه، دکمهٔ «بفرست به غلام» را بزن و از منوی اشتراک‌گذاری تلگرام و چت غلام را انتخاب کن.</li>
     <li>غلام متن هر تکه را برایت می‌فرستد.</li>
   </ol>
 </div>
@@ -61,8 +73,9 @@
 <div id="parts"></div>
 
 <p class="note">هر تکه کمتر از ۱۸ مگابایت می‌شود تا ربات بتواند بگیردش.
-بهترین نتیجه با فایل MP3 است. در آیفون اگر دکمهٔ «بفرست به غلام» منوی اشتراک‌گذاری را باز نکرد،
-«دانلود» را بزن؛ تکه در پوشهٔ Downloads در برنامهٔ Files ذخیره می‌شود، بعد در چت غلام با گیرهٔ 📎 و انتخاب File همان تکه را بفرست.</p>
+بهترین نتیجه با فایل MP3 است. اگر دکمهٔ «بفرست به غلام» منوی اشتراک‌گذاری را باز نکرد،
+صفحه را در مرورگر گوشی باز کن و آنجا ادامه بده؛ یا «دانلود» را بزن و اگر تکه در پوشهٔ
+Downloads ذخیره شد، در چت غلام با گیرهٔ 📎 و انتخاب File همان تکه را بفرست.</p>
 
 <script>
 "use strict";
@@ -254,7 +267,36 @@ async function splitAudioFile(file, maxMB) {
 const tg = (window.Telegram && window.Telegram.WebApp) || null;
 if (tg) { tg.ready(); tg.expand(); }
 
+/* Web Share with files does not exist in Android WebView (Telegram's
+   in-app browser on Android), so inside Telegram on Android the share
+   button can never open the share sheet, and blob downloads there are
+   unreliable too. Detect it honestly and route the user to the phone's
+   real browser (Chrome/Safari), where share-to-Telegram works. */
+function detectShareFiles(nav) {
+  try {
+    if (!nav || typeof nav.canShare !== "function" ||
+        typeof nav.share !== "function") return false;
+    const probe = new File([new Blob(["x"])], "probe.mp3",
+                           { type: "audio/mpeg" });
+    return nav.canShare({ files: [probe] }) === true;
+  } catch (e) { return false; }
+}
+const CAN_SHARE_FILES = detectShareFiles(navigator);
+
 const $ = id => document.getElementById(id);
+if (!CAN_SHARE_FILES) {
+  $("step3").textContent = "برای هر تکه، اول «دانلود» را بزن؛ اگر تکه در " +
+    "پوشهٔ Downloads ذخیره شد، در چت غلام با گیرهٔ 📎 همان فایل را بفرست. " +
+    "راه آسان‌تر: صفحه را در مرورگر گوشی باز کن تا دکمهٔ «بفرست به غلام» کار کند.";
+  if (tg) {
+    $("noshare").hidden = false;
+    $("openbrowser").onclick = () => {
+      // External browser (Chrome/Safari), where navigator.share works.
+      if (tg.openLink) tg.openLink(location.href);
+      else window.open(location.href, "_blank");
+    };
+  }
+}
 const fmtMB = n => (n / 1048576).toFixed(1) + " مگابایت";
 const fmtDur = s => s ? Math.floor(s/60) + " دقیقه و " + Math.round(s%60) + " ثانیه" : "";
 let parts = [];
@@ -288,7 +330,11 @@ $("file").addEventListener("change", async () => {
       "مستقیم در چت غلام بفرستش تا متنش را بگیری.";
   } else {
     $("status").textContent = parts.length + " تکه آماده شد. حالا هر تکه را " +
-      "به‌ترتیب با دکمهٔ «بفرست به غلام» بفرست:";
+      (CAN_SHARE_FILES
+        ? "به‌ترتیب با دکمهٔ «بفرست به غلام» بفرست:"
+        : "به‌ترتیب دانلود کن و با گیرهٔ 📎 در چت غلام بفرست؛ یا صفحه را در " +
+          "مرورگر گوشی باز کن و آنجا فایل را دوباره تکه‌تکه کن تا دکمهٔ " +
+          "«بفرست به غلام» کار کند:");
     if (parts[0].kind.endsWith("-byte")) {
       $("status").textContent += " (این قالب فایل برای تکه‌کردن ایده‌آل نیست؛ " +
         "اگر تکه‌ها پخش نشدند، فایل MP3 بفرست.)";
@@ -314,31 +360,42 @@ function renderParts() {
     const row = document.createElement("div");
     row.className = "prow";
 
-    const shareBtn = document.createElement("button");
-    shareBtn.textContent = "📤 بفرست به غلام";
-    shareBtn.onclick = async () => {
-      const f = new File([p.blob], p.name, { type: p.blob.type || "audio/mpeg" });
-      if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    const dlBtn = document.createElement("button");
+    dlBtn.textContent = "⬇️ دانلود تکهٔ " + (p.index + 1);
+    dlBtn.onclick = () => {
+      downloadBlob(p.blob, p.name);
+      dlBtn.textContent = "دانلود شد؟ حالا با 📎 بفرست";
+      $("status").textContent = "دانلود تکهٔ " + (p.index + 1) + " شروع شد. " +
+        "اگر فایل " + p.name + " در پوشهٔ Downloads گوشی‌ات آمد، این صفحه را " +
+        "ببند و در چت غلام با دکمهٔ گیره (📎) و انتخاب File همان فایل را بفرست. " +
+        "اگر نیامد، صفحه را در مرورگر گوشی باز کن و آنجا ادامه بده.";
+    };
+
+    if (CAN_SHARE_FILES) {
+      const shareBtn = document.createElement("button");
+      shareBtn.textContent = "📤 بفرست به غلام";
+      shareBtn.onclick = async () => {
+        const f = new File([p.blob], p.name,
+                           { type: p.blob.type || "audio/mpeg" });
         try {
           await navigator.share({ files: [f], title: p.name });
           shareBtn.textContent = "✓ فرستاده شد";
           shareBtn.classList.add("done");
-          return;
-        } catch (e) { if (e && e.name === "AbortError") return; }
-      }
-      // Fallback: download, user sends it from the chat themselves.
-      downloadBlob(p.blob, p.name);
-      $("status").textContent = "تکهٔ " + (p.index + 1) + " دانلود شد؛ حالا در چت غلام " +
-        "با دکمهٔ گیره (📎) همان فایل را بفرست.";
-    };
-
-    const dlBtn = document.createElement("button");
-    dlBtn.className = "ghost";
-    dlBtn.textContent = "دانلود";
-    dlBtn.onclick = () => downloadBlob(p.blob, p.name);
-
-    row.appendChild(shareBtn);
-    row.appendChild(dlBtn);
+        } catch (e) {
+          if (e && e.name === "AbortError") return; // user cancelled: do nothing
+          $("status").textContent = "منوی اشتراک‌گذاری باز نشد. دکمهٔ «دانلود» " +
+            "را بزن و تکه را با گیرهٔ 📎 در چت غلام بفرست.";
+        }
+      };
+      dlBtn.className = "ghost";
+      dlBtn.textContent = "دانلود";
+      row.appendChild(shareBtn);
+      row.appendChild(dlBtn);
+    } else {
+      // No share sheet here (e.g. Telegram on Android): do not show a
+      // «بفرست به غلام» button that secretly downloads. One honest button.
+      row.appendChild(dlBtn);
+    }
     card.appendChild(title);
     card.appendChild(meta);
     card.appendChild(row);
@@ -357,7 +414,7 @@ function downloadBlob(blob, name) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { parseMp3Header, splitMp3, splitMp3File, splitWav, id3v2Length, splitAudioFile };
+  module.exports = { parseMp3Header, splitMp3, splitMp3File, splitWav, id3v2Length, splitAudioFile, detectShareFiles };
 }
 </script>
 </body>
