@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>تکه‌تکه‌کنندهٔ فایل صوتی غلام</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root{
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #1c1c1e);
+    --hint: var(--tg-theme-hint-color, #8a8a8e);
+    --link: var(--tg-theme-link-color, #2481cc);
+    --btn: var(--tg-theme-button-color, #2481cc);
+    --btn-text: var(--tg-theme-button-text-color, #ffffff);
+    --card: var(--tg-theme-secondary-bg-color, #f2f2f7);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;font-family:Tahoma,system-ui,sans-serif;
+       background:var(--bg);color:var(--text);line-height:1.9;font-size:16px}
+  h1{font-size:20px;margin:4px 0 8px}
+  .sub{color:var(--hint);margin:0 0 16px}
+  .steps{background:var(--card);border-radius:14px;padding:12px 16px;margin-bottom:16px}
+  .steps ol{margin:0;padding-inline-start:22px}
+  .big-btn{display:block;width:100%;padding:16px;border:0;border-radius:14px;
+           background:var(--btn);color:var(--btn-text);font-size:18px;
+           font-family:inherit;cursor:pointer}
+  .big-btn:disabled{opacity:.55}
+  #status{margin:14px 2px;color:var(--hint);min-height:28px}
+  .part{background:var(--card);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+  .pname{font-weight:bold;word-break:break-all}
+  .pmeta{color:var(--hint);font-size:14px}
+  .prow{display:flex;gap:8px;margin-top:8px}
+  .prow button{flex:1;padding:12px;border:0;border-radius:10px;font-family:inherit;
+               font-size:15px;cursor:pointer;background:var(--btn);color:var(--btn-text)}
+  .prow button.ghost{background:transparent;color:var(--link);
+                      border:1px solid var(--link)}
+  .prow button.done{background:#2e9e5b;color:#fff}
+  .note{color:var(--hint);font-size:14px;margin-top:18px}
+</style>
+</head>
+<body>
+<h1>✂️ تکه‌تکه‌کنندهٔ فایل صوتی</h1>
+<p class="sub">فایل صوتی بزرگ را همین‌جا روی گوشی‌ات تکه‌تکه می‌کنم؛ فایل جایی فرستاده نمی‌شود.</p>
+
+<div class="steps">
+  <ol>
+    <li>دکمهٔ آبی پایین را بزن. در آیفون از «Files» (فایل‌ها) فایل صوتی بزرگ را انتخاب کن؛ اگر فایل در برنامهٔ دیگری است، اول آن را در Files ذخیره کن.</li>
+    <li>کمی صبر کن تا تکه‌ها آماده شوند.</li>
+    <li>برای هر تکه، دکمهٔ «بفرست به غلام» را بزن و چت غلام را انتخاب کن.</li>
+    <li>غلام متن هر تکه را برایت می‌فرستد.</li>
+  </ol>
+</div>
+
+<button class="big-btn" id="pick">🎙 انتخاب فایل صوتی بزرگ</button>
+<!-- No accept filter: iOS Safari/WKWebView mishandles accept="audio/*"
+     (WebKit bug 242110) and greys out MP3/M4A in the Files picker. -->
+<input type="file" id="file" hidden>
+
+<div id="status"></div>
+<div id="parts"></div>
+
+<p class="note">هر تکه کمتر از ۱۸ مگابایت می‌شود تا ربات بتواند بگیردش.
+بهترین نتیجه با فایل MP3 است. در آیفون اگر دکمهٔ «بفرست به غلام» منوی اشتراک‌گذاری را باز نکرد،
+«دانلود» را بزن؛ تکه در پوشهٔ Downloads در برنامهٔ Files ذخیره می‌شود، بعد در چت غلام با گیرهٔ 📎 و انتخاب File همان تکه را بفرست.</p>
+
+<script>
+"use strict";
+/* Splitter core reused from Maryam's Whisper PWA (~/workspace/whisper-pwa):
+   MP3 split on frame boundaries, WAV with corrected headers, byte-split
+   fallback for other formats. Everything runs on the phone. */
+const BITRATES_V1 = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0];
+const BITRATES_V2 = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0];
+const SAMPLE_RATES = {3:[44100,48000,32000], 2:[22050,24000,16000], 0:[11025,12000,8000]};
+const MAX_MB = 18;
+
+function parseMp3Header(bytes, offset) {
+  if (offset + 4 > bytes.length) return null;
+  const b0 = bytes[offset], b1 = bytes[offset+1], b2 = bytes[offset+2];
+  if (b0 !== 0xFF || (b1 & 0xE0) !== 0xE0) return null;
+  const version = (b1 >> 3) & 0x03;
+  const layer = (b1 >> 1) & 0x03;
+  if (version === 1 || layer !== 1) return null;
+  const bitrateIdx = (b2 >> 4) & 0x0F;
+  const sampleIdx = (b2 >> 2) & 0x03;
+  const padding = (b2 >> 1) & 0x01;
+  if (bitrateIdx === 0 || bitrateIdx === 15 || sampleIdx === 3) return null;
+  const bitrate = (version === 3 ? BITRATES_V1 : BITRATES_V2)[bitrateIdx] * 1000;
+  const sampleRate = SAMPLE_RATES[version][sampleIdx];
+  const frameLength = Math.floor((version === 3 ? 144 : 72) * bitrate / sampleRate) + padding;
+  if (frameLength < 4) return null;
+  const samplesPerFrame = version === 3 ? 1152 : 576;
+  return { frameLength, duration: samplesPerFrame / sampleRate };
+}
+
+function id3v2Length(bytes) {
+  if (bytes.length > 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    const size = ((bytes[6] & 0x7F) << 21) | ((bytes[7] & 0x7F) << 14) |
+                 ((bytes[8] & 0x7F) << 7) | (bytes[9] & 0x7F);
+    return 10 + size + ((bytes[5] & 0x10) ? 10 : 0);
+  }
+  return 0;
+}
+
+function splitMp3(bytes, maxBytes) {
+  let offset = id3v2Length(bytes);
+  const parts = [];
+  let partStart = offset, partDuration = 0, frames = 0;
+  while (offset < bytes.length) {
+    let header = parseMp3Header(bytes, offset);
+    if (!header) {
+      let next = offset + 1;
+      while (next < bytes.length && !parseMp3Header(bytes, next)) next++;
+      if (next >= bytes.length) break;
+      offset = next;
+      if (frames === 0) partStart = offset;
+      header = parseMp3Header(bytes, offset);
+    }
+    if (frames > 0 && (offset - partStart) + header.frameLength > maxBytes) {
+      parts.push({ start: partStart, end: offset, duration: partDuration });
+      partStart = offset; partDuration = 0; frames = 0;
+    }
+    offset += header.frameLength;
+    partDuration += header.duration;
+    frames++;
+  }
+  if (frames > 0) {
+    parts.push({ start: partStart, end: Math.min(offset, bytes.length), duration: partDuration });
+  }
+  return parts;
+}
+
+function splitWav(bytes, maxBytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const isRiff = bytes.length > 44 &&
+    String.fromCharCode(...bytes.slice(0,4)) === "RIFF" &&
+    String.fromCharCode(...bytes.slice(8,12)) === "WAVE";
+  if (!isRiff) return null;
+  let fmt = null, dataStart = -1, dataSize = 0, pos = 12;
+  while (pos + 8 <= bytes.length) {
+    const id = String.fromCharCode(...bytes.slice(pos, pos+4));
+    const size = view.getUint32(pos + 4, true);
+    if (id === "fmt ") fmt = bytes.slice(pos, pos + 8 + size);
+    if (id === "data") { dataStart = pos + 8; dataSize = Math.min(size, bytes.length - dataStart); break; }
+    pos += 8 + size + (size % 2);
+  }
+  if (!fmt || dataStart < 0) return null;
+  const fmtView = new DataView(fmt.buffer, fmt.byteOffset, fmt.byteLength);
+  const byteRate = fmtView.getUint32(16, true);
+  const blockAlign = fmtView.getUint16(20, true) || 1;
+  const headerSize = 12 + fmt.length + 8;
+  const chunkData = Math.max(blockAlign,
+    Math.floor((maxBytes - headerSize) / blockAlign) * blockAlign);
+  const parts = [];
+  for (let start = 0; start < dataSize; start += chunkData) {
+    const len = Math.min(chunkData, dataSize - start);
+    const out = new Uint8Array(headerSize + len);
+    const ov = new DataView(out.buffer);
+    out.set([0x52,0x49,0x46,0x46], 0);
+    ov.setUint32(4, 4 + fmt.length + 8 + len, true);
+    out.set([0x57,0x41,0x56,0x45], 8);
+    out.set(fmt, 12);
+    out.set([0x64,0x61,0x74,0x61], 12 + fmt.length);
+    ov.setUint32(12 + fmt.length + 4, len, true);
+    out.set(bytes.slice(dataStart + start, dataStart + start + len), headerSize);
+    parts.push({ bytes: out, duration: byteRate ? len / byteRate : 0 });
+  }
+  return parts;
+}
+
+/* Chunked MP3 scan: never load the whole file into memory. A 169 MB class
+   recording read with file.arrayBuffer() can kill the tab on iPhone Safari;
+   here we hold only an 8 MB window and parts stay as file slices. */
+async function splitMp3File(file, maxBytes) {
+  const CHUNK = 8 * 1024 * 1024;
+  const head = new Uint8Array(await file.slice(0, Math.min(10, file.size)).arrayBuffer());
+  let offset = id3v2Length(head);
+  const parts = [];
+  let partStart = offset, partDuration = 0, frames = 0;
+  let buf = new Uint8Array(0), bufStart = offset;
+  async function ensure(pos) {
+    if (pos >= bufStart && pos + 4 <= bufStart + buf.length) return true;
+    if (pos >= file.size) return false;
+    bufStart = pos;
+    buf = new Uint8Array(await file.slice(pos, Math.min(file.size, pos + CHUNK)).arrayBuffer());
+    return buf.length >= 4 || pos + buf.length >= file.size;
+  }
+  while (offset < file.size) {
+    if (!(await ensure(offset))) break;
+    let header = parseMp3Header(buf, offset - bufStart);
+    if (!header) { // resync: scan forward for the next frame header
+      let next = offset + 1, found = false;
+      while (next < file.size) {
+        if (!(await ensure(next))) break;
+        if (parseMp3Header(buf, next - bufStart)) { found = true; break; }
+        next++;
+      }
+      if (!found) break;
+      offset = next;
+      if (frames === 0) partStart = offset;
+      header = parseMp3Header(buf, offset - bufStart);
+    }
+    if (frames > 0 && (offset - partStart) + header.frameLength > maxBytes) {
+      parts.push({ start: partStart, end: offset, duration: partDuration });
+      partStart = offset; partDuration = 0; frames = 0;
+    }
+    offset += header.frameLength;
+    partDuration += header.duration;
+    frames++;
+  }
+  if (frames > 0) {
+    parts.push({ start: partStart, end: Math.min(offset, file.size), duration: partDuration });
+  }
+  return parts;
+}
+
+async function splitAudioFile(file, maxMB) {
+  const maxBytes = Math.floor(maxMB * 1024 * 1024);
+  const base = file.name.replace(/\.[^.]+$/, "");
+  const ext = (file.name.split(".").pop() || "mp3").toLowerCase();
+  const type = file.type || "audio/mpeg";
+  let rawParts = null, kind = ext;
+
+  if (ext === "mp3") {
+    const ranges = await splitMp3File(file, maxBytes);
+    if (ranges.length) rawParts = ranges.map(r => ({
+      blob: file.slice(r.start, r.end, type), size: r.end - r.start,
+      duration: r.duration }));
+  } else if (ext === "wav" && file.size <= 64 * 1024 * 1024) {
+    // WAV needs its header rebuilt per part; only load it whole when small.
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const wav = splitWav(bytes, maxBytes);
+    if (wav) rawParts = wav.map(p => ({
+      blob: new Blob([p.bytes], { type }), size: p.bytes.length,
+      duration: p.duration }));
+  }
+  if (!rawParts) {
+    kind = ext + "-byte";
+    rawParts = [];
+    for (let s = 0; s < file.size; s += maxBytes) {
+      const end = Math.min(s + maxBytes, file.size);
+      rawParts.push({ blob: file.slice(s, end, type), size: end - s, duration: 0 });
+    }
+  }
+  const pad = String(rawParts.length).length;
+  return rawParts.map((p, i) => ({
+    index: i,
+    name: base + "-part" + String(i + 1).padStart(Math.max(2, pad), "0") + "." + ext,
+    blob: p.blob, size: p.size, duration: p.duration, kind,
+  }));
+}
+
+// ---------- Mini App UI ----------
+const tg = (window.Telegram && window.Telegram.WebApp) || null;
+if (tg) { tg.ready(); tg.expand(); }
+
+const $ = id => document.getElementById(id);
+const fmtMB = n => (n / 1048576).toFixed(1) + " مگابایت";
+const fmtDur = s => s ? Math.floor(s/60) + " دقیقه و " + Math.round(s%60) + " ثانیه" : "";
+let parts = [];
+
+function pickFile() { $("file").click(); }
+$("pick").addEventListener("click", pickFile);
+if (tg && tg.MainButton) {
+  tg.MainButton.setText("🎙 انتخاب فایل صوتی بزرگ");
+  tg.MainButton.show();
+  tg.MainButton.onClick(pickFile);
+}
+
+$("file").addEventListener("change", async () => {
+  const file = $("file").files[0];
+  if (!file) return;
+  $("pick").disabled = true;
+  $("parts").innerHTML = "";
+  $("status").textContent = "فایل را خواندم: " + file.name + " (" + fmtMB(file.size) +
+    "). دارم تکه‌تکه‌اش می‌کنم، کمی صبر کن…";
+  await new Promise(r => setTimeout(r, 60)); // let the status paint first
+  try {
+    parts = await splitAudioFile(file, MAX_MB);
+  } catch (e) {
+    $("status").textContent = "نشد؛ فایل را دوباره انتخاب کن.";
+    $("pick").disabled = false;
+    return;
+  }
+  $("pick").disabled = false;
+  if (parts.length === 1) {
+    $("status").textContent = "این فایل خودش کوچک است و تکه‌کردن نمی‌خواهد؛ " +
+      "مستقیم در چت غلام بفرستش تا متنش را بگیری.";
+  } else {
+    $("status").textContent = parts.length + " تکه آماده شد. حالا هر تکه را " +
+      "به‌ترتیب با دکمهٔ «بفرست به غلام» بفرست:";
+    if (parts[0].kind.endsWith("-byte")) {
+      $("status").textContent += " (این قالب فایل برای تکه‌کردن ایده‌آل نیست؛ " +
+        "اگر تکه‌ها پخش نشدند، فایل MP3 بفرست.)";
+    }
+  }
+  renderParts();
+  if (tg && tg.MainButton) tg.MainButton.hide();
+});
+
+function renderParts() {
+  const list = $("parts");
+  list.innerHTML = "";
+  parts.forEach(p => {
+    const card = document.createElement("div");
+    card.className = "part";
+    const title = document.createElement("div");
+    title.className = "pname";
+    title.textContent = "تکهٔ " + (p.index + 1) + " از " + parts.length;
+    const meta = document.createElement("div");
+    meta.className = "pmeta";
+    meta.textContent = p.name + " · " + fmtMB(p.size) +
+      (p.duration ? " · " + fmtDur(p.duration) : "");
+    const row = document.createElement("div");
+    row.className = "prow";
+
+    const shareBtn = document.createElement("button");
+    shareBtn.textContent = "📤 بفرست به غلام";
+    shareBtn.onclick = async () => {
+      const f = new File([p.blob], p.name, { type: p.blob.type || "audio/mpeg" });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) {
+        try {
+          await navigator.share({ files: [f], title: p.name });
+          shareBtn.textContent = "✓ فرستاده شد";
+          shareBtn.classList.add("done");
+          return;
+        } catch (e) { if (e && e.name === "AbortError") return; }
+      }
+      // Fallback: download, user sends it from the chat themselves.
+      downloadBlob(p.blob, p.name);
+      $("status").textContent = "تکهٔ " + (p.index + 1) + " دانلود شد؛ حالا در چت غلام " +
+        "با دکمهٔ گیره (📎) همان فایل را بفرست.";
+    };
+
+    const dlBtn = document.createElement("button");
+    dlBtn.className = "ghost";
+    dlBtn.textContent = "دانلود";
+    dlBtn.onclick = () => downloadBlob(p.blob, p.name);
+
+    row.appendChild(shareBtn);
+    row.appendChild(dlBtn);
+    card.appendChild(title);
+    card.appendChild(meta);
+    card.appendChild(row);
+    list.appendChild(card);
+  });
+}
+
+function downloadBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { parseMp3Header, splitMp3, splitMp3File, splitWav, id3v2Length, splitAudioFile };
+}
+</script>
+</body>
+</html>
